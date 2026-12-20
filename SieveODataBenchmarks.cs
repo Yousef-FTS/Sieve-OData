@@ -84,13 +84,19 @@ public sealed class SieveODataBenchmarks(ITestOutputHelper output)
     [InlineData(100_000)]
     public async Task Q2_CaseInsensitiveContainsMatchesAcrossApproaches(int productCount)
     {
-        await using var postgres = new PostgreSqlBuilder("postgres:16").Build();
+        // PostgreSQL 18 supports LIKE with a nondeterministic collation.
+        await using var postgres = new PostgreSqlBuilder("postgres:18").Build();
         await postgres.StartAsync();
         var commands = new ConcurrentQueue<string>();
         await using var app = CreateApp(postgres.GetConnectionString(), commands);
         await using var scope = app.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<BenchmarkDbContext>();
         await db.Database.EnsureCreatedAsync();
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE COLLATION product_name_case_insensitive
+                (provider = icu, locale = 'und-u-ks-level2', deterministic = false);
+            ALTER TABLE "Products" ALTER COLUMN "Name" TYPE text COLLATE product_name_case_insensitive;
+            """);
         await SeedCatalogueAsync(db, productCount);
 
         await app.StartAsync();
@@ -98,7 +104,7 @@ public sealed class SieveODataBenchmarks(ITestOutputHelper output)
         var expected = Enumerable.Range(1, productCount).Where(id => id <= 5 || id % 100 == 0).ToArray();
 
         commands.Clear();
-        using var response = await client.GetAsync("/odata/Products?$filter=contains(tolower(Name),%27aspirin%27)");
+        using var response = await client.GetAsync("/odata/Products?$filter=contains(Name,%27aspirin%27)");
         var body = await response.Content.ReadAsStringAsync();
         Assert.True(response.IsSuccessStatusCode, body);
         using var json = JsonDocument.Parse(body);
@@ -107,13 +113,13 @@ public sealed class SieveODataBenchmarks(ITestOutputHelper output)
         var odataSql = CaptureNameSql("OData", commands);
 
         commands.Clear();
-        var sieveProducts = await new BenchmarkSieveProcessor().Apply(new SieveModel { Filters = "Name@=*aspirin" },
+        var sieveProducts = await new BenchmarkSieveProcessor().Apply(new SieveModel { Filters = "Name@=aspirin" },
             db.ActiveProducts(), applySorting: false, applyPagination: false).ToListAsync();
         Assert.Equal(expected, sieveProducts.Select(product => product.Id).Order().ToArray());
         var sieveSql = CaptureNameSql("Sieve", commands);
 
         commands.Clear();
-        var typedProducts = await db.ActiveProducts().Where(product => EF.Functions.ILike(product.Name, "%aspirin%")).ToListAsync();
+        var typedProducts = await db.ActiveProducts().Where(product => EF.Functions.Like(product.Name, "%aspirin%")).ToListAsync();
         Assert.Equal(expected, typedProducts.Select(product => product.Id).Order().ToArray());
         var typedSql = CaptureNameSql("Typed EF Core", commands);
 
@@ -275,7 +281,7 @@ public sealed class SieveODataBenchmarks(ITestOutputHelper output)
     {
         var sql = Assert.Single(commands);
         output.WriteLine($"{approach}{Environment.NewLine}{sql}");
-        Assert.Matches(@"WHERE .*p\.status = 'Active' AND NOT \(p\.is_deleted\) AND .*p\.""Name""", sql);
+        Assert.Matches(@"WHERE .*p\.status = 'Active' AND NOT \(p\.is_deleted\) AND .*p\.""Name"" LIKE ", sql);
         return sql;
     }
 

@@ -23,6 +23,8 @@ WHERE p.status = 'Active' AND NOT (p.is_deleted) AND p.barcode = '000000000042';
 
 ## Q2 Case-insensitive name search
 
+### Baseline
+
 ```sql
 -- OData (@TypedProperty_contains='%aspirin%')
 SELECT p."Id", p."AvailableStock", p.barcode, p.category_id, p.is_deleted, p.low_stock_threshold, p."Name", p.status
@@ -38,6 +40,33 @@ WHERE p.status = 'Active' AND NOT (p.is_deleted) AND upper(p."Name") LIKE @ToUpp
 SELECT p."Id", p."AvailableStock", p.barcode, p.category_id, p.is_deleted, p.low_stock_threshold, p."Name", p.status
 FROM "Products" AS p
 WHERE p.status = 'Active' AND NOT (p.is_deleted) AND p."Name" ILIKE '%aspirin%';
+```
+
+### With case-insensitive collation
+
+On PostgreSQL 18, the benchmark sets the ICU collation on `Products.Name`. Each `LIKE` predicate inherits the column collation.
+
+```sql
+CREATE COLLATION product_name_case_insensitive
+    (provider = icu, locale = 'und-u-ks-level2', deterministic = false);
+ALTER TABLE "Products" ALTER COLUMN "Name" TYPE text COLLATE product_name_case_insensitive;
+```
+
+```sql
+-- OData (@TypedProperty_contains='%aspirin%')
+SELECT p."Id", p."AvailableStock", p.barcode, p.category_id, p.is_deleted, p.low_stock_threshold, p."Name", p.status
+FROM "Products" AS p
+WHERE p.status = 'Active' AND NOT (p.is_deleted) AND p."Name" LIKE @TypedProperty_contains;
+
+-- Sieve (@constant_contains='%aspirin%')
+SELECT p."Id", p."AvailableStock", p.barcode, p.category_id, p.is_deleted, p.low_stock_threshold, p."Name", p.status
+FROM "Products" AS p
+WHERE p.status = 'Active' AND NOT (p.is_deleted) AND p."Name" LIKE @constant_contains;
+
+-- Typed EF Core
+SELECT p."Id", p."AvailableStock", p.barcode, p.category_id, p.is_deleted, p.low_stock_threshold, p."Name", p.status
+FROM "Products" AS p
+WHERE p.status = 'Active' AND NOT (p.is_deleted) AND p."Name" LIKE '%aspirin%';
 ```
 
 ## Q3 Category and computed stock status
